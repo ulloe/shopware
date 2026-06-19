@@ -206,6 +206,69 @@ describe('ZoomModalPlugin tests', () => {
         expect(onKeyDownSpy).toHaveBeenCalledTimes(1);
     });
 
+    test('does not reopen the modal when a stale image load fires after dismiss', () => {
+        const modal = document.querySelector('.js-zoom-modal');
+
+        // Add a lazy image that has to be loaded before the modal is shown.
+        const img = document.createElement('img');
+        img.setAttribute('data-src', 'late-image.jpg');
+        img.classList.add('js-load-img');
+        modal.querySelector('.modal-body').appendChild(img);
+
+        const showModalSpy = jest.spyOn(zoomModalPlugin, '_showModal').mockImplementation(() => {});
+
+        // First open: image still has data-src, so a load callback is registered and we wait.
+        zoomModalPlugin._openModal();
+        expect(showModalSpy).not.toHaveBeenCalled();
+
+        // Capture the load callback registered by the first open.
+        const staleOnload = img.onload;
+        expect(typeof staleOnload).toBe('function');
+
+        // Second open: data-src was already stripped by the first open, so there is nothing
+        // left to load and the modal is shown immediately.
+        zoomModalPlugin._openModal();
+        expect(showModalSpy).toHaveBeenCalledTimes(1);
+        showModalSpy.mockClear();
+
+        // The user closes the modal.
+        zoomModalPlugin._modalDismissed = true;
+
+        // The image load of the first (already superseded) open finally completes. It must not
+        // reopen the modal.
+        staleOnload();
+        expect(showModalSpy).not.toHaveBeenCalled();
+    });
+
+    test('resets a stuck body scroll lock after the modal is hidden', () => {
+        jest.useFakeTimers();
+
+        const modal = document.querySelector('.js-zoom-modal');
+
+        zoomModalPlugin._showModal(modal);
+
+        // Simulate the scroll lock Bootstrap can leave stuck on the body.
+        document.body.classList.add('modal-open');
+        document.body.style.overflow = 'hidden';
+        document.body.style.paddingRight = '15px';
+        document.body.setAttribute('data-bs-overflow', 'hidden');
+        document.body.setAttribute('data-bs-padding-right', '15px');
+
+        // Mimic the closed state (no visible overlay anymore) and fire the hide event.
+        modal.classList.remove('show');
+        modal.dispatchEvent(new Event('hidden.bs.modal'));
+
+        jest.advanceTimersByTime(300);
+
+        expect(document.body.classList.contains('modal-open')).toBe(false);
+        expect(document.body.style.overflow).toBe('');
+        expect(document.body.style.paddingRight).toBe('');
+        expect(document.body.hasAttribute('data-bs-overflow')).toBe(false);
+        expect(document.body.hasAttribute('data-bs-padding-right')).toBe(false);
+
+        jest.useRealTimers();
+    });
+
     test('zoom modal closes via ESC key', () => {
         const triggerImgElement = document.querySelector('img');
         const modal = document.querySelector('.js-zoom-modal');

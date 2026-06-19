@@ -202,6 +202,12 @@ export default class ZoomModalPlugin extends Plugin {
      */
     _openModal() {
 
+        // New open request → invalidate any in-flight image load from a previous open.
+        // Without this, a late-firing onload/onerror of a previously cancelled load could
+        // reopen the modal after the user has already closed it.
+        this._loadGeneration = (this._loadGeneration || 0) + 1;
+        this._modalDismissed = false;
+
         const galleryZoomModalContainer = this.el.closest(this.options.galleryZoomModalContainerSelector);
         const modal = galleryZoomModalContainer.querySelector(this.options.modalSelector);
 
@@ -219,6 +225,7 @@ export default class ZoomModalPlugin extends Plugin {
      * @private
      */
     _loadImages(modal) {
+        const generation = this._loadGeneration;
         const imagesToLoad = modal.querySelectorAll('img[' + this.options.imgDataSrcAttr + ']' + this.options.imgToLoadSelector);
         const imageCount = imagesToLoad.length;
 
@@ -231,6 +238,20 @@ export default class ZoomModalPlugin extends Plugin {
         let loadedCount = 0;
         let errorCount = 0;
 
+        const showModalIfReady = () => {
+            // show modal only if all images are loaded or errored
+            if (loadedCount + errorCount !== imageCount) {
+                return;
+            }
+
+            // drop stale loads: a newer open happened or the modal was closed in the meantime
+            if (generation !== this._loadGeneration || this._modalDismissed) {
+                return;
+            }
+
+            this._showModal(modal);
+        };
+
         imagesToLoad.forEach(img => {
             const src = img.getAttribute(this.options.imgDataSrcAttr);
             const srcSet = img.getAttribute(this.options.imgDataSrcSetAttr);
@@ -238,20 +259,12 @@ export default class ZoomModalPlugin extends Plugin {
             if (src) {
                 img.onload = () => {
                     loadedCount++;
-
-                    // show modal if all images are loaded or error occured
-                    if (loadedCount + errorCount === imageCount){
-                        this._showModal(modal);
-                    }
+                    showModalIfReady();
                 };
 
                 img.onerror = () => {
                     errorCount++;
-
-                    // show modal if all images are loaded or error occured
-                    if (loadedCount + errorCount === imageCount){
-                        this._showModal(modal);
-                    }
+                    showModalIfReady();
                 };
 
                 img.setAttribute('src', src);
@@ -280,17 +293,48 @@ export default class ZoomModalPlugin extends Plugin {
             };
         }
 
-        const hideModalListener = () => {
-            window.focusHandler.resumeFocusState('zoom-modal');
-        };
+        if (!this._hideModalListener) {
+            this._hideModalListener = () => {
+                this._modalDismissed = true;
+                window.focusHandler.resumeFocusState('zoom-modal');
+                this._resetBodyScrollLock();
+            };
+        }
 
         modal.removeEventListener('shown.bs.modal', this._showModalListener);
         modal.addEventListener('shown.bs.modal', this._showModalListener);
 
-        modal.removeEventListener('hidden.bs.modal', hideModalListener);
-        modal.addEventListener('hidden.bs.modal', hideModalListener);
+        modal.removeEventListener('hidden.bs.modal', this._hideModalListener);
+        modal.addEventListener('hidden.bs.modal', this._hideModalListener);
 
         bootstrapModal.show();
+    }
+
+    /**
+     * Resets any modal scroll lock left on the <body> once no overlay is visible anymore.
+     *
+     * A new `bootstrap.Modal()` is created on every open. On close, Bootstrap's ScrollBarHelper
+     * can write back an already-locked body state as the "original", leaving `overflow: hidden`
+     * and `padding-right` stuck on the <body> and making the page unusable (reproducible under
+     * throttled connections). This is a safeguard against that.
+     *
+     * @private
+     */
+    _resetBodyScrollLock() {
+        window.setTimeout(() => {
+            if (document.querySelector('.modal.show, .offcanvas.show')) {
+                return;
+            }
+
+            document.body.classList.remove('modal-open');
+            document.body.style.removeProperty('overflow');
+            document.body.style.removeProperty('padding-right');
+
+            document.body.removeAttribute('data-bs-overflow');
+            document.body.removeAttribute('data-bs-padding-right');
+
+            document.querySelectorAll('.modal-backdrop').forEach(backdrop => backdrop.remove());
+        }, 300);
     }
 
     /**
